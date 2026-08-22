@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>飞扬的小鸟</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: linear-gradient(180deg, #2d1b4e 0%, #6b3d6b 25%, #ff6b6b 55%, #ffa872 75%, #ffd970 100%);
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    font-family: 'Arial', sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  .game-container {
+    position: relative;
+    /* 保持 2:3 比例，自适应屏幕：宽高取视口约束下的较小值 */
+    width: min(96vw, calc(96vh * 0.6667), 500px);
+    height: calc(min(96vw, calc(96vh * 0.6667), 500px) * 1.5);
+    border: 4px solid #543847;
+    border-radius: 8px;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.3);
+    overflow: hidden;
+    background: #ff6b6b;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .overlay {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    color: #fff;
+    text-align: center;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .title {
+    font-size: clamp(26px, 8vw, 42px);
+    font-weight: bold;
+    color: #fff;
+    text-shadow: 3px 3px 0 #543847;
+    margin-bottom: 10px;
+    letter-spacing: 2px;
+  }
+  .subtitle {
+    font-size: clamp(13px, 4vw, 18px);
+    color: #fff;
+    text-shadow: 2px 2px 0 #543847;
+    margin-bottom: 26px;
+  }
+  .score-display {
+    position: absolute;
+    top: 50px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: clamp(32px, 10vw, 48px);
+    font-weight: bold;
+    color: #fff;
+    text-shadow: 3px 3px 0 #543847;
+    z-index: 5;
+    pointer-events: none;
+  }
+  .best-score {
+    position: absolute;
+    top: 102px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: clamp(11px, 3.5vw, 16px);
+    color: #fff;
+    text-shadow: 1px 1px 0 #543847;
+    z-index: 5;
+    pointer-events: none;
+  }
+  .btn {
+    background: #ffce5c;
+    color: #543847;
+    border: 3px solid #543847;
+    padding: 10px 26px;
+    font-size: clamp(16px, 4.5vw, 20px);
+    font-weight: bold;
+    border-radius: 30px;
+    cursor: pointer;
+    pointer-events: auto;
+    box-shadow: 0 4px 0 #543847;
+    transition: all 0.1s;
+    touch-action: manipulation;
+  }
+  .btn:hover { background: #ffd970; }
+  .btn:active { transform: translateY(2px); box-shadow: 0 2px 0 #543847; }
+  .hint {
+    margin-top: 18px;
+    font-size: clamp(11px, 3.2vw, 14px);
+    color: #fff;
+    text-shadow: 1px 1px 0 #543847;
+    padding: 0 12px;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="game-container">
+  <canvas id="game" width="400" height="600"></canvas>
+  <div class="score-display hidden" id="scoreDisplay">0</div>
+  <div class="best-score hidden" id="bestScore">最高: 0</div>
+  <div class="overlay" id="startOverlay">
+    <div class="title">飞扬的小鸟</div>
+    <div class="subtitle">Flappy Bird</div>
+    <button class="btn" id="startBtn">开始游戏</button>
+    <div class="hint">点击屏幕 / 按空格键 让小鸟跳跃</div>
+  </div>
+  <div class="overlay hidden" id="gameOverOverlay">
+    <div class="title">游戏结束</div>
+    <div class="subtitle" id="finalScore">得分: 0</div>
+    <button class="btn" id="restartBtn">再来一局</button>
+    <div class="hint">点击屏幕 / 按空格键 重新开始</div>
+  </div>
+</div>
+
+<script>
+(function() {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const startOverlay = document.getElementById('startOverlay');
+  const gameOverOverlay = document.getElementById('gameOverOverlay');
+  const scoreDisplay = document.getElementById('scoreDisplay');
+  const bestScoreEl = document.getElementById('bestScore');
+  const finalScoreEl = document.getElementById('finalScore');
+  const startBtn = document.getElementById('startBtn');
+  const restartBtn = document.getElementById('restartBtn');
+
+  // 游戏状态
+  const STATE = { READY: 0, PLAYING: 1, OVER: 2 };
+  let state = STATE.READY;
+
+  // ===== 音频系统 =====
+  let audioCtx = null;
+  let masterGain = null;
+  let bgGain = null;
+
+  // 四个和弦（C 大调 I–V–vi–IV 进行）+ 琶音节奏型
+  const CHORDS = [
+    { name: 'C',  notes: [261.63, 329.63, 392.00] }, // C4 E4 G4
+    { name: 'G',  notes: [392.00, 493.88, 587.33] }, // G4 B4 D5
+    { name: 'Am', notes: [440.00, 523.25, 659.25] }, // A4 C5 E5
+    { name: 'F',  notes: [349.23, 440.00, 523.25] }  // F4 A4 C5
+  ];
+  // 琶音音符序列（上下行循环）：根三五五三根+八度
+  const ARP_PATTERN = [0, 1, 2, 1, 0, 2, 1, 2];
+  const ARP_INTERVAL = 12;     // 每 12 帧（约 0.2 秒）一个琶音音符
+  const CHORD_DURATION = 96;  // 8 个琶音音符 × 12 帧 = 96 帧（约 1.6 秒）
+  let chordIdx = 0;
+  let chordFrame = 0;
+  let arpStep = 0;
+  let bgStarted = false;
+
+  // 九宫格对应的音符（五声音阶，与四个和弦都和谐）
+  const GRID_NOTES = [
+    261.63, 293.66, 329.63,  // C4 D4 E4
+    392.00, 440.00, 523.25,  // G4 A4 C5
+    587.33, 659.25, 783.99   // D5 E5 G5
+  ];
+
+  function initAudio() {
+    if (audioCtx) return;
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    } catch (e) { return; }
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.55;
+    masterGain.connect(audioCtx.destination);
+    // 背景通路：稍大音量
+    bgGain = audioCtx.createGain();
+    bgGain.gain.value = 0.5;
+    bgGain.connect(masterGain);
+    // 九宫格通路：柔和低音量
+    gridGain = audioCtx.createGain();
+    gridGain.gain.value = 0.18;
+    // 加一个低通滤波器让格子音更柔和
+    gridFilter = audioCtx.createBiquadFilter();
+    gridFilter.type = 'lowpass';
+    gridFilter.frequency.value = 1800;
+    gridGain.connect(gridFilter);
+    gridFilter.connect(masterGain);
+  }
+
+  let gridGain = null;
+  let gridFilter = null;
+
+  // 播放一个音符（三角波合成器音色，带 ADSR 包络）
+  function playNote(freq, duration, gainNode) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    osc.connect(g);
+    g.connect(gainNode || masterGain);
+    osc.start(now);
+    osc.stop(now + duration + 0.05);
+  }
+
+  // 播放单个背景琶音音符（短促跳跃，sine 波）
+  function playArpNote(freq) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    // 短促跳跃的 ADSR：快速起音，中等衰减
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(0.22, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.04, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(g);
+    g.connect(bgGain);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
+
+  // 小鸟
+  const bird = {
+    x: 90,
+    y: H / 2,
+    w: 34,
+    h: 24,
+    vel: 0,
+    gravity: 0.08,
+    jump: -3.8,
+    rotation: 0,
+    wingPhase: 0
+  };
+
+  // 小鸟图片（小钛.png）
+  const birdImg = new Image();
+  birdImg.src = '小钛.png';
+  let imgReady = false;
+  birdImg.onload = () => { imgReady = true; };
+
+  // 管道
+  const PIPE_W = 62;
+  const PIPE_GAP = 210;
+  const PIPE_SPEED = 2.2;
+  const PIPE_INTERVAL = 150; // 帧数
+  let pipes = [];
+  let frameCount = 0;
+
+  // 地面
+  const GROUND_H = 80;
+  let groundOffset = 0;
+
+  // 云朵背景
+  const clouds = [
+    { x: 60, y: 80, size: 30, speed: 0.2 },
+    { x: 280, y: 130, size: 25, speed: 0.15 },
+    { x: 150, y: 200, size: 20, speed: 0.25 }
+  ];
+
+  // 分数
+  let score = 0;
+  let best = parseInt(localStorage.getItem('flappyBest') || '0', 10);
+  bestScoreEl.textContent = '最高: ' + best;
+
+  // 生命值
+  const MAX_LIVES = 3;
+  let lives = MAX_LIVES;
+  let invincible = 0; // 无敌帧数；>0 时碰撞不计
+
+  // 道具：heart 加血、shield 护盾（持续无敌）
+  let items = [];
+  const ITEM_R = 14;
+  const ITEM_INTERVAL = 1920; // 数量再减 3/4（约 32 秒一个）
+  const SHIELD_DURATION = 540; // 9 秒护盾
+  let shieldTimer = 0;      // 护盾持续帧数
+  let itemCount = 0;        // 累计生成数：每 4 个出 1 个盾
+
+  function reset() {
+    bird.x = 90;
+    bird.y = H / 2;
+    bird.vel = 0;
+    bird.rotation = 0;
+    pipes = [];
+    frameCount = 0;
+    score = 0;
+    scoreDisplay.textContent = '0';
+    lives = MAX_LIVES;
+    invincible = 0;
+    items = [];
+    shieldTimer = 0;
+    itemCount = 0;
+    spawnPipe();
+  }
+
+  // 道具：从屏幕右侧外滑入，y 对齐最近管道的随机间隙中点（上下两管之间）
+  function spawnItem() {
+    itemCount++;
+    // 每 4 个道具出 1 个盾，其余为心
+    const type = (itemCount % 4 === 0) ? 'shield' : 'heart';
+    // y 取最近一根管道的某个间隙中点（两洞管道时随机选一个洞）
+    let gapMid = H / 2;
+    if (pipes.length > 0) {
+      const target = pipes[pipes.length - 1];
+      const g = target.gaps[Math.floor(Math.random() * target.gaps.length)];
+      gapMid = (g.top + g.bottom) / 2;
+    }
+    items.push({
+      x: W + 30,            // 屏幕右侧外生成，随管道左移滑入，避免突然刷出
+      y: gapMid,
+      type: type,
+      bob: Math.random() * Math.PI * 2
+    });
+  }
+
+  function spawnPipe() {
+    const playH = H - GROUND_H;
+    const gaps = [];
+    // 40% 概率生成两洞管道（中间多一根柱）
+    const twoGaps = Math.random() < 0.4;
+    if (twoGaps) {
+      const segH = 55;            // 中间分隔柱高度
+      const g1 = 160;             // 两洞时每个洞稍窄
+      const g2 = 160;
+      const usable = playH - 30 - (g1 + segH + g2);
+      if (usable > 40) {
+        const top1 = 40 + Math.random() * usable;
+        const bot1 = top1 + g1;
+        const top2 = bot1 + segH;
+        const bot2 = top2 + g2;
+        gaps.push({ top: top1, bottom: bot1 });
+        gaps.push({ top: top2, bottom: bot2 });
+      } else {
+        const t = 60 + Math.random() * (playH - PIPE_GAP - 120);
+        gaps.push({ top: t, bottom: t + PIPE_GAP });
+      }
+    } else {
+      const t = 60 + Math.random() * (playH - PIPE_GAP - 120);
+      gaps.push({ top: t, bottom: t + PIPE_GAP });
+    }
+    pipes.push({ x: W, gaps: gaps, scored: false });
+  }
+
+  function jump() {
+    if (state === STATE.READY) {
+      startGame();
+    }
+    if (state === STATE.PLAYING) {
+      bird.vel = bird.jump;
+    }
+    if (state === STATE.OVER) {
+      // 等待按钮点击或延迟后允许
+    }
+  }
+
+  function startGame() {
+    reset();
+    state = STATE.PLAYING;
+    startOverlay.classList.add('hidden');
+    gameOverOverlay.classList.add('hidden');
+    scoreDisplay.classList.remove('hidden');
+    bestScoreEl.classList.remove('hidden');
+    bird.vel = bird.jump;
+  }
+
+  function gameOver() {
+    state = STATE.OVER;
+    if (score > best) {
+      best = score;
+      localStorage.setItem('flappyBest', String(best));
+      bestScoreEl.textContent = '最高: ' + best;
+    }
+    finalScoreEl.textContent = '得分: ' + score + (score >= best && score > 0 ? '   新纪录!' : '');
+    gameOverOverlay.classList.remove('hidden');
+  }
+
+  // 绘制云朵（像素风，夕阳暖色）
+  function drawCloud(c) {
+    // 像素方块拼成的云
+    const px = Math.round(c.x / 4) * 4;
+    const py = Math.round(c.y / 4) * 4;
+    const s = Math.round(c.size / 4) * 4;
+    ctx.fillStyle = 'rgba(255,180,140,0.85)'; // 暖色调云
+    // 云身（多块矩形）
+    ctx.fillRect(px - s, py, s * 2, s * 0.6);
+    ctx.fillRect(px - s * 0.6, py - s * 0.4, s * 1.2, s * 0.6);
+    ctx.fillRect(px + s * 0.4, py - s * 0.2, s * 0.6, s * 0.4);
+    // 高光
+    ctx.fillStyle = 'rgba(255,220,180,0.7)';
+    ctx.fillRect(px - s * 0.5, py - s * 0.3, s * 0.6, s * 0.3);
+  }
+
+  // 绘制夕阳太阳（像素风）
+  function drawSun() {
+    const sx = W - 70;
+    const sy = 100;
+    ctx.fillStyle = '#ffd970';
+    ctx.fillRect(sx - 24, sy - 8, 48, 16);
+    ctx.fillRect(sx - 16, sy - 16, 32, 32);
+    ctx.fillRect(sx - 8, sy - 24, 16, 48);
+    // 光晕
+    ctx.fillStyle = 'rgba(255,200,120,0.4)';
+    ctx.fillRect(sx - 32, sy - 16, 8, 32);
+    ctx.fillRect(sx + 24, sy - 16, 8, 32);
+    ctx.fillRect(sx - 16, sy - 32, 32, 8);
+    ctx.fillRect(sx - 16, sy + 24, 32, 8);
+  }
+
+  function drawBird() {
+    ctx.save();
+    ctx.translate(bird.x, bird.y);
+    ctx.rotate(bird.rotation);
+    // 无敌期间半透明闪烁
+    if (invincible > 0 && Math.floor(invincible / 5) % 2 === 0) {
+      ctx.globalAlpha = 0.35;
+    }
+
+    if (imgReady) {
+      // 调大一倍，按原宽高比缩放至约 128 像素宽
+      const drawW = 128;
+      const drawH = drawW * (birdImg.height / birdImg.width);
+      // 镜像（水平翻转）
+      ctx.scale(-1, 1);
+      // 镜像后旋转 -45°，再逆时针 90°，再旋转 180°
+      ctx.rotate(-Math.PI / 4 - Math.PI / 2 + Math.PI);
+      ctx.drawImage(birdImg, -drawW / 2, -drawH / 2, drawW, drawH);
+    } else {
+      // 图片未加载时的兜底显示
+      ctx.fillStyle = '#f7d51d';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 17, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#543847';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // 像素风家具类型
+  const FURNITURE_TYPES = ['bookshelf', 'wardrobe', 'fridge', 'dresser'];
+
+  function drawPipe(p) {
+    const playH = H - GROUND_H;
+    // 按 top 排序间隙，构建实心段
+    const gaps = [...p.gaps].sort((a, b) => a.top - b.top);
+    const segs = [];
+    let cur = 0;
+    for (const g of gaps) {
+      if (g.top > cur) segs.push([cur, g.top]);
+      cur = g.bottom;
+    }
+    if (cur < playH) segs.push([cur, playH]);
+
+    // 每根管道选定一种家具（按 x 取模，保证整列一致）
+    if (!p.furnType) {
+      p.furnType = FURNITURE_TYPES[Math.floor(p.x / PIPE_W) % FURNITURE_TYPES.length];
+    }
+
+    for (let i = 0; i < segs.length; i++) {
+      const [sTop, sBot] = segs[i];
+      drawFurniture(p.x, sTop, PIPE_W, sBot - sTop, p.furnType, sTop > 0, sBot < playH, i);
+    }
+  }
+
+  // 像素风家具绘制：x,y 为左上角，w,h 为尺寸，type 为家具类型
+  function drawFurniture(x, y, w, h, type, hasTop, hasBottom, segIdx) {
+    x = Math.round(x);
+    y = Math.round(y);
+    w = Math.round(w);
+    h = Math.round(h);
+
+    // 深棕外框色板
+    const FRAME = '#5a3a22';
+    const FRAME_LIGHT = '#7a4f33';
+    const FRAME_DARK = '#3a2410';
+
+    if (type === 'bookshelf') {
+      // 书架主体
+      ctx.fillStyle = FRAME;
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = FRAME_LIGHT;
+      ctx.fillRect(x, y, 4, h);
+      ctx.fillStyle = FRAME_DARK;
+      ctx.fillRect(x + w - 4, y, 4, h);
+      // 隔板与书本（按高度循环）
+      const shelfH = 28;
+      let sy = y + 4;
+      while (sy + shelfH < y + h - 4) {
+        // 深色书架内格
+        ctx.fillStyle = '#2a1810';
+        ctx.fillRect(x + 6, sy, w - 12, shelfH - 6);
+        // 书本：彩色像素条
+        const bookColors = ['#e74c3c', '#3498db', '#f1c40f', '#2ecc71', '#9b59b6', '#e67e22', '#ecf0f1'];
+        let bx = x + 8;
+        const bookTop = sy + 2;
+        const bookBottom = sy + shelfH - 8;
+        while (bx < x + w - 8) {
+          const bw = 3 + ((bx * 7 + sy * 3) % 4);
+          const bh = (bookBottom - bookTop) - ((bx + segIdx * 5) % 6);
+          ctx.fillStyle = bookColors[(bx + segIdx) % bookColors.length];
+          ctx.fillRect(bx, bookBottom - bh, bw, bh);
+          bx += bw + 1;
+        }
+        // 隔板
+        ctx.fillStyle = FRAME;
+        ctx.fillRect(x + 4, sy + shelfH - 6, w - 8, 4);
+        sy += shelfH;
+      }
+      // 底部封边
+      ctx.fillStyle = FRAME;
+      ctx.fillRect(x, y + h - 4, w, 4);
+
+    } else if (type === 'wardrobe') {
+      // 衣柜主体
+      ctx.fillStyle = '#6b4423';
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = '#8b5a2b';
+      ctx.fillRect(x, y, 4, h);
+      ctx.fillStyle = '#4a2c15';
+      ctx.fillRect(x + w - 4, y, 4, h);
+      // 中线（两扇门）
+      ctx.fillStyle = '#3a2410';
+      ctx.fillRect(x + w / 2 - 1, y + 6, 2, h - 12);
+      // 门把手（上下两对）
+      ctx.fillStyle = '#d4a017';
+      const handleY1 = y + Math.min(40, h * 0.3);
+      const handleY2 = y + Math.min(h - 16, h * 0.7);
+      ctx.fillRect(x + w / 2 - 8, handleY1, 4, 4);
+      ctx.fillRect(x + w / 2 + 4, handleY1, 4, 4);
+      ctx.fillRect(x + w / 2 - 8, handleY2, 4, 4);
+      ctx.fillRect(x + w / 2 + 4, handleY2, 4, 4);
+      // 门内嵌矩形装饰
+      ctx.strokeStyle = '#3a2410';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 8, y + 10, w / 2 - 12, h - 20);
+      ctx.strokeRect(x + w / 2 + 4, y + 10, w / 2 - 12, h - 20);
+
+    } else if (type === 'fridge') {
+      // 冰箱主体
+      ctx.fillStyle = '#e8e8e8';
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x, y, 4, h);
+      ctx.fillStyle = '#b0b0b0';
+      ctx.fillRect(x + w - 4, y, 4, h);
+      // 上下门分隔
+      ctx.fillStyle = '#a0a0a0';
+      const midY = y + Math.max(40, h * 0.42);
+      ctx.fillRect(x, midY, w, 3);
+      // 把手（右侧）
+      ctx.fillStyle = '#666666';
+      ctx.fillRect(x + w - 9, y + 8, 4, midY - y - 16);
+      ctx.fillRect(x + w - 9, midY + 8, 4, h - (midY - y) - 18);
+      // 磁贴装饰
+      ctx.fillStyle = '#e74c3c';
+      ctx.fillRect(x + 8, y + 12, 6, 6);
+      ctx.fillStyle = '#3498db';
+      ctx.fillRect(x + 18, y + 10, 5, 5);
+
+    } else if (type === 'dresser') {
+      // 抽屉柜主体
+      ctx.fillStyle = '#7a4f33';
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = '#9a6b47';
+      ctx.fillRect(x, y, 4, h);
+      ctx.fillStyle = '#5a3a22';
+      ctx.fillRect(x + w - 4, y, 4, h);
+      // 抽屉
+      const drawerCount = Math.max(2, Math.floor(h / 32));
+      const drawerH = h / drawerCount;
+      for (let i = 0; i < drawerCount; i++) {
+        const dy = Math.round(y + i * drawerH);
+        const dh = Math.round(drawerH);
+        // 抽屉分隔线
+        ctx.fillStyle = '#3a2410';
+        ctx.fillRect(x + 4, dy + dh - 3, w - 8, 2);
+        // 抽屉内嵌
+        ctx.strokeStyle = '#5a3a22';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 6, dy + 4, w - 12, dh - 10);
+        // 把手
+        ctx.fillStyle = '#d4a017';
+        ctx.fillRect(x + w / 2 - 4, dy + Math.round(dh / 2) - 1, 8, 3);
+      }
+    }
+
+    // 顶部封盖（贴顶不画）
+    if (hasTop) {
+      ctx.fillStyle = FRAME_DARK;
+      ctx.fillRect(x - 4, y, w + 8, 6);
+      ctx.fillStyle = FRAME;
+      ctx.fillRect(x - 4, y + 6, w + 8, 3);
+    }
+    // 底部封盖（贴底不画）
+    if (hasBottom) {
+      ctx.fillStyle = FRAME_DARK;
+      ctx.fillRect(x - 4, y + h - 6, w + 8, 6);
+    }
+  }
+
+  function drawGround() {
+    // 暖色地面（夕阳沙土）
+    ctx.fillStyle = '#c98b4a';
+    ctx.fillRect(0, H - GROUND_H, W, GROUND_H);
+    // 顶部草地条（夕阳偏黄）
+    ctx.fillStyle = '#a8702a';
+    ctx.fillRect(0, H - GROUND_H, W, 12);
+    ctx.fillStyle = '#8a5a1f';
+    ctx.fillRect(0, H - GROUND_H + 12, W, 4);
+
+    // 地面纹理（滚动，像素块）
+    ctx.fillStyle = '#b8763a';
+    const offset = -(groundOffset % 24);
+    for (let i = offset; i < W; i += 24) {
+      ctx.fillRect(i, H - GROUND_H + 24, 12, 4);
+      ctx.fillRect(i + 12, H - GROUND_H + 40, 12, 4);
+    }
+    // 底部深色
+    ctx.fillStyle = '#7a4a1c';
+    ctx.fillRect(0, H - 20, W, 20);
+  }
+
+  function collide() {
+    // 仅检测管道碰撞；地面/天花板在 update 中限位处理
+    const bx1 = bird.x - bird.w / 2 + 3;
+    const bx2 = bird.x + bird.w / 2 - 3;
+    const by1 = bird.y - bird.h / 2 + 3;
+    const by2 = bird.y + bird.h / 2 - 3;
+    for (const p of pipes) {
+      const px1 = p.x;
+      const px2 = p.x + PIPE_W;
+      if (bx2 > px1 && bx1 < px2) {
+        // 必须完全落在某个 gap 内，否则碰撞
+        let inGap = false;
+        for (const g of p.gaps) {
+          if (by1 >= g.top && by2 <= g.bottom) { inGap = true; break; }
+        }
+        if (!inGap) return true;
+      }
+    }
+    return false;
+  }
+
+  // 命中处理：扣命、短暂无敌（不再上推，保持当前运动）
+  function hit() {
+    lives--;
+    invincible = 90; // 约 1.5 秒无敌
+    if (lives <= 0) {
+      gameOver();
+    }
+  }
+
+  function update() {
+    if (state !== STATE.PLAYING) return;
+
+    frameCount++;
+    bird.wingPhase += 0.3;
+
+    // 小鸟物理
+    bird.vel += bird.gravity;
+    bird.y += bird.vel;
+    // 旋转：向上时抬头，下落时低头
+    bird.rotation = Math.max(-0.5, Math.min(Math.PI / 2.2, bird.vel * 0.08));
+
+    // 限高限低：天花板与地面只限制位置，不扣命
+    const minY = bird.h / 2;
+    const maxY = H - GROUND_H - bird.h / 2;
+    if (bird.y < minY) {
+      bird.y = minY;
+      bird.vel = 0;
+    } else if (bird.y > maxY) {
+      bird.y = maxY;
+      bird.vel = 0;
+    }
+
+    // 生成管道
+    if (frameCount % PIPE_INTERVAL === 0) spawnPipe();
+
+    // 移动管道
+    for (const p of pipes) {
+      p.x -= PIPE_SPEED;
+      // 计分
+      if (!p.scored && p.x + PIPE_W < bird.x - bird.w / 2) {
+        p.scored = true;
+        score++;
+        scoreDisplay.textContent = score;
+      }
+    }
+    pipes = pipes.filter(p => p.x + PIPE_W > -10);
+
+    // 道具生成与移动
+    if (frameCount % ITEM_INTERVAL === 0 && frameCount > 60) spawnItem();
+    for (const it of items) {
+      it.x -= PIPE_SPEED;
+      it.bob += 0.1;
+    }
+    // 道具拾取检测
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      const dx = it.x - bird.x;
+      const dy = it.y - bird.y;
+      if (dx * dx + dy * dy < (ITEM_R + 32) * (ITEM_R + 32)) {
+        if (it.type === 'heart') {
+          if (lives < MAX_LIVES) lives++;
+        } else {
+          shieldTimer = SHIELD_DURATION; // 9 秒护盾
+        }
+        items.splice(i, 1);
+      } else if (it.x < -20) {
+        items.splice(i, 1);
+      }
+    }
+
+    // 地面滚动
+    groundOffset += PIPE_SPEED;
+
+    // 云朵
+    for (const c of clouds) {
+      c.x -= c.speed;
+      if (c.x < -40) c.x = W + 40;
+    }
+
+    // 无敌计时（撞击无敌 + 护盾）
+    if (invincible > 0) invincible--;
+    if (shieldTimer > 0) shieldTimer--;
+
+    // 碰撞（无敌期间或护盾期间不扣命；护盾下不再持续扣命）
+    const immune = invincible > 0 || shieldTimer > 0;
+    if (!immune && collide()) {
+      hit();
+    }
+  }
+
+  // 绘制心形
+  function drawHeart(cx, cy, size, filled) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(size / 10, size / 10);
+    ctx.beginPath();
+    ctx.moveTo(0, 3);
+    ctx.bezierCurveTo(0, 0, -3, -3, -6, 0);
+    ctx.bezierCurveTo(-9, 3, -6, 7, 0, 10);
+    ctx.bezierCurveTo(6, 7, 9, 3, 6, 0);
+    ctx.bezierCurveTo(3, -3, 0, 0, 0, 3);
+    ctx.closePath();
+    if (filled) {
+      ctx.fillStyle = '#ff4d6d';
+      ctx.fill();
+    }
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#543847';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 绘制生命值（左上角心形）
+  function drawLives() {
+    for (let i = 0; i < MAX_LIVES; i++) {
+      drawHeart(22 + i * 26, 24, 18, i < lives);
+    }
+  }
+
+  // 绘制道具：heart 水滴 / shield 充电器（均像素风）
+  function drawItem(it) {
+    const y = it.y + Math.sin(it.bob) * 4;
+    ctx.save();
+    ctx.translate(it.x, y);
+    if (it.type === 'heart') {
+      // 光晕
+      ctx.fillStyle = 'rgba(80,180,255,0.25)';
+      ctx.beginPath();
+      ctx.arc(0, 0, ITEM_R + 6, 0, Math.PI * 2);
+      ctx.fill();
+      drawWaterDrop(0, 0, 18);
+    } else {
+      // 光晕
+      ctx.fillStyle = 'rgba(80,220,120,0.3)';
+      ctx.beginPath();
+      ctx.arc(0, 0, ITEM_R + 7, 0, Math.PI * 2);
+      ctx.fill();
+      drawCharger(0, 0, 20);
+    }
+    ctx.restore();
+  }
+
+  // 像素风水滴（加血道具）：以 (cx,cy) 为中心
+  function drawWaterDrop(cx, cy, size) {
+    // 4 像素对齐，块状拼出滴水形
+    const u = Math.max(2, Math.round(size / 8)); // 像素单位
+    const px = Math.round(cx / u) * u;
+    const py = Math.round(cy / u) * u;
+    // 色板
+    const MAIN = '#3aa0e8';
+    const LIGHT = '#6fc0f5';
+    const DARK = '#1f6fb0';
+    const HIGHLIGHT = '#bfe6ff';
+
+    // 水滴轮廓（上尖下圆）
+    // 顶部尖端
+    ctx.fillStyle = MAIN;
+    ctx.fillRect(px, py - 4 * u, 2 * u, 2 * u);
+    ctx.fillRect(px - u, py - 2 * u, 4 * u, 2 * u);
+    // 中部
+    ctx.fillRect(px - 2 * u, py, 6 * u, 2 * u);
+    ctx.fillRect(px - 3 * u, py + 2 * u, 8 * u, 2 * u);
+    // 底部圆
+    ctx.fillRect(px - 3 * u, py + 4 * u, 8 * u, 2 * u);
+    ctx.fillRect(px - 3 * u, py + 6 * u, 8 * u, 2 * u);
+    ctx.fillRect(px - 2 * u, py + 8 * u, 6 * u, u);
+    // 高光
+    ctx.fillStyle = LIGHT;
+    ctx.fillRect(px + 2 * u, py, 2 * u, 2 * u);
+    ctx.fillRect(px + 3 * u, py + 2 * u, 2 * u, 2 * u);
+    ctx.fillStyle = HIGHLIGHT;
+    ctx.fillRect(px + 2 * u, py + 4 * u, 2 * u, u);
+    // 暗部
+    ctx.fillStyle = DARK;
+    ctx.fillRect(px - 3 * u, py + 6 * u, 2 * u, 2 * u);
+    ctx.fillRect(px + u, py + 7 * u, 4 * u, u);
+  }
+
+  // 像素风充电器（护盾道具）：以 (cx,cy) 为中心
+  function drawCharger(cx, cy, size) {
+    const u = Math.max(2, Math.round(size / 10));
+    const px = Math.round(cx / u) * u;
+    const py = Math.round(cy / u) * u;
+    // 色板
+    const BODY = '#2c2c2c';
+    const BODY_LIGHT = '#4a4a4a';
+    const PLUG = '#9a9a9a';
+    const PLUG_DARK = '#5a5a5a';
+    const BOLT = '#ffd970';
+    const BOLT_LIGHT = '#fff4a0';
+    const LED = '#5cd65c';
+
+    // 插头两脚（顶部）
+    ctx.fillStyle = PLUG;
+    ctx.fillRect(px - 3 * u, py - 6 * u, 2 * u, 3 * u);
+    ctx.fillRect(px + u, py - 6 * u, 2 * u, 3 * u);
+    ctx.fillStyle = PLUG_DARK;
+    ctx.fillRect(px - 3 * u, py - 3 * u, 2 * u, u);
+    ctx.fillRect(px + u, py - 3 * u, 2 * u, u);
+    // 插头颈部
+    ctx.fillStyle = BODY_LIGHT;
+    ctx.fillRect(px - 3 * u, py - 4 * u, 8 * u, u);
+
+    // 充电器主体（黑色方块）
+    ctx.fillStyle = BODY;
+    ctx.fillRect(px - 4 * u, py - 4 * u, 10 * u, 10 * u);
+    // 左边高光
+    ctx.fillStyle = BODY_LIGHT;
+    ctx.fillRect(px - 4 * u, py - 4 * u, u, 10 * u);
+    // 底部 USB 口
+    ctx.fillStyle = '#1a1a1a';
+    ctx.fillRect(px - 3 * u, py + 5 * u, 8 * u, 2 * u);
+    ctx.fillStyle = PLUG_DARK;
+    ctx.fillRect(px - 3 * u, py + 5 * u, 8 * u, u);
+
+    // 中央闪电（充电符号）
+    ctx.fillStyle = BOLT;
+    ctx.fillRect(px - u, py - 2 * u, 2 * u, u);
+    ctx.fillRect(px, py - 2 * u, 2 * u, u);
+    ctx.fillRect(px, py - u, 2 * u, 2 * u);
+    ctx.fillRect(px - u, py + u, 3 * u, u);
+    ctx.fillRect(px - 2 * u, py + 2 * u, 3 * u, u);
+    ctx.fillRect(px - u, py + 3 * u, u, u);
+    // 闪电高光
+    ctx.fillStyle = BOLT_LIGHT;
+    ctx.fillRect(px, py - u, u, u);
+
+    // LED 指示灯
+    ctx.fillStyle = LED;
+    ctx.fillRect(px + 3 * u, py - 3 * u, u, u);
+    ctx.fillRect(px + 3 * u, py - 2 * u, u, u);
+  }
+
+  function render() {
+    // 夕阳渐变背景
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, H - GROUND_H);
+    skyGrad.addColorStop(0, '#2d1b4e');    // 顶部深紫
+    skyGrad.addColorStop(0.25, '#6b3d6b'); // 紫红
+    skyGrad.addColorStop(0.55, '#ff6b6b'); // 珊瑚红
+    skyGrad.addColorStop(0.8, '#ffa872');  // 橙
+    skyGrad.addColorStop(1, '#ffd970');     // 地平线黄
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, H - GROUND_H);
+    // 地面以下填默认
+    ctx.fillStyle = '#c98b4a';
+    ctx.fillRect(0, H - GROUND_H, W, GROUND_H);
+
+    // 太阳
+    drawSun();
+
+    // 云朵
+    for (const c of clouds) drawCloud(c);
+
+    // 管道
+    for (const p of pipes) drawPipe(p);
+
+    // 道具
+    for (const it of items) drawItem(it);
+
+    // 地面
+    drawGround();
+
+    // 小鸟（无敌期间半透明闪烁，由 drawBird 内部处理）
+    drawBird();
+
+    // 护盾光环（持续护盾时显示）
+    if (shieldTimer > 0) {
+      const alpha = 0.4 + Math.sin(frameCount * 0.2) * 0.2;
+      ctx.strokeStyle = 'rgba(80,180,255,' + alpha + ')';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(bird.x, bird.y, 26, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(150,210,255,' + (alpha * 0.6) + ')';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(bird.x, bird.y, 32, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 生命值
+    drawLives();
+
+    // 九宫格（半透明覆盖，最后绘制）
+    drawGrid();
+  }
+
+  // 绘制九宫格分割线 + 当前和弦标识
+  function drawGrid() {
+    ctx.save();
+    const gridH = H - GROUND_H;
+    const cw = W / 3;
+    const ch = gridH / 3;
+    // 分割线
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 3; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * cw, 0);
+      ctx.lineTo(i * cw, gridH);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, i * ch);
+      ctx.lineTo(W, i * ch);
+      ctx.stroke();
+    }
+    // 当前和弦标识（左上角小字）
+    if (bgStarted) {
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.font = '12px monospace';
+      ctx.textBaseline = 'top';
+      ctx.fillText('和弦: ' + CHORDS[chordIdx].name, W - 70, H - GROUND_H - 18);
+    }
+    ctx.restore();
+  }
+
+  function loop() {
+    update();
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // 输入
+  function handleInput(e) {
+    if (e) e.preventDefault();
+    // 首次交互初始化音频
+    initAudio();
+    if (state === STATE.OVER) return;
+
+    // 计算点击的格子并播放对应音符（与背景和弦和谐）
+    if (audioCtx) {
+      let cx, cy;
+      if (e.touches && e.touches.length > 0) {
+        cx = e.touches[0].clientX;
+        cy = e.touches[0].clientY;
+      } else if (e.clientX !== undefined) {
+        cx = e.clientX;
+        cy = e.clientY;
+      }
+      if (cx !== undefined) {
+        const rect = canvas.getBoundingClientRect();
+        const x = (cx - rect.left) / rect.width * W;
+        const y = (cy - rect.top) / rect.height * H;
+        if (y < H - GROUND_H) {
+          const col = Math.min(2, Math.max(0, Math.floor(x / (W / 3))));
+          const row = Math.min(2, Math.max(0, Math.floor(y / ((H - GROUND_H) / 3))));
+          const idx = row * 3 + col;
+          playNote(GRID_NOTES[idx], 0.7, gridGain);
+        }
+      }
+    }
+
+    jump();
+  }
+
+  canvas.addEventListener('mousedown', handleInput);
+  canvas.addEventListener('touchstart', handleInput, { passive: false });
+  document.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (state === STATE.OVER) {
+        startGame();
+      } else {
+        jump();
+      }
+    }
+  });
+
+  startBtn.addEventListener('click', (e) => { e.stopPropagation(); startGame(); });
+  restartBtn.addEventListener('click', (e) => { e.stopPropagation(); startGame(); });
+
+  // 初始渲染
+  render();
+  loop();
+})();
+</script>
+</body>
+</html>
